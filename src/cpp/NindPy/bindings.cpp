@@ -644,7 +644,7 @@ PYBIND11_MODULE(_native, m) {
     // ---- NindTokenizer ----------------------------------------------------
     py::class_<NindTokenizer::Options>(m, "TokenizerOptions")
         .def(py::init([](bool splitCamelCase, bool splitUnderscore, bool splitDigits, bool lowercase,
-                         unsigned int minLength, unsigned int maxLength) {
+                         unsigned int minLength, unsigned int maxLength, const std::vector<std::string> &stopwords) {
             NindTokenizer::Options options;
             options.splitCamelCase = splitCamelCase;
             options.splitUnderscore = splitUnderscore;
@@ -652,16 +652,20 @@ PYBIND11_MODULE(_native, m) {
             options.lowercase = lowercase;
             options.minLength = minLength;
             options.maxLength = maxLength;
+            options.stopWords = stopwords;
             return options;
         }), py::arg("split_camel_case") = true, py::arg("split_underscore") = true,
             py::arg("split_digits") = true, py::arg("lowercase") = false,
-            py::arg("min_length") = 1, py::arg("max_length") = 254)
+            py::arg("min_length") = 1, py::arg("max_length") = 254,
+            py::arg("stopwords") = std::vector<std::string>())
         .def_readwrite("split_camel_case", &NindTokenizer::Options::splitCamelCase)
         .def_readwrite("split_underscore", &NindTokenizer::Options::splitUnderscore)
         .def_readwrite("split_digits", &NindTokenizer::Options::splitDigits)
         .def_readwrite("lowercase", &NindTokenizer::Options::lowercase)
         .def_readwrite("min_length", &NindTokenizer::Options::minLength)
-        .def_readwrite("max_length", &NindTokenizer::Options::maxLength);
+        .def_readwrite("max_length", &NindTokenizer::Options::maxLength)
+        // tokens dropped, compared once lowercased if asked (lowercased too, ASCII letters only)
+        .def_readwrite("stopwords", &NindTokenizer::Options::stopWords);
 
     py::class_<NindTokenizer>(m, "Tokenizer")
         .def(py::init<const NindTokenizer::Options &>(), py::arg("options") = NindTokenizer::Options())

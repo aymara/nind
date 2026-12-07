@@ -4,7 +4,7 @@
 // Description: Tokenizer for source-code-like text: words are runs of ASCII
 // letters, digits, non-ASCII (UTF-8) characters and, optionally, underscores;
 // each word may further be split at camelCase, underscore and letter/digit
-// boundaries. Each kind of split is optional.
+// boundaries. Each kind of split is optional. Stop words, if given, are dropped.
 //
 // Copyright: 2026 LATEJCON. See LICENCE.md file that comes with this distribution
 // This file is part of NIND (as "nouvelle indexation").
@@ -21,6 +21,7 @@
 #include "NindCommonExport.h"
 #include <cstddef>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 ////////////////////////////////////////////////////////////
@@ -39,7 +40,9 @@ namespace latecon {
 * Non-ASCII characters count as letters without case (no camelCase split between
 * them), and are never split inside. lowercase lowercases ASCII letters only, after
 * splitting. Tokens shorter than minLength or longer than maxLength bytes are dropped
-* (a lexicon word is at most 254 bytes). Thread-safe (const). */
+* (a lexicon word is at most 254 bytes), and so are stop words: a token equal, once
+* lowercased if asked, to one of stopWords (themselves lowercased if asked, ASCII
+* letters only). Thread-safe (const). */
 class DLLExportLexicon NindTokenizer {
 public:
     /**\brief Tokenizer options */
@@ -50,8 +53,9 @@ public:
         bool lowercase;
         unsigned int minLength;     //in bytes
         unsigned int maxLength;     //in bytes
+        std::vector<std::string> stopWords;     //tokens dropped (compared after lowercasing)
         Options(): splitCamelCase(true), splitUnderscore(true), splitDigits(true), lowercase(false),
-            minLength(1), maxLength(254) {}
+            minLength(1), maxLength(254), stopWords() {}
     };
 
     /**\brief Creates a tokenizer
@@ -61,8 +65,8 @@ public:
     /**\brief Tokenize text into byte spans
     *\param text text (UTF-8)
     *\param length length of text in bytes
-    *\param spans receives (begin, end) byte offsets of every token, in text order
-    * (not lowercased: see appendToken) */
+    *\param spans receives (begin, end) byte offsets of every token, in text order,
+    * stop words left out (not lowercased: see getToken) */
     void tokenize(const char *text,
                   const size_t length,
                   std::vector<std::pair<size_t, size_t> > &spans) const;
@@ -91,7 +95,14 @@ private:
                     const size_t j,
                     const size_t end) const;
 
+    //vrai si le morceau [begin, end) est un mot vide
+    bool isStopWord(const char *text,
+                    const size_t begin,
+                    const size_t end,
+                    std::string &token) const;
+
     Options m_options;
+    std::unordered_set<std::string> m_stopWords;    //mis en minuscules si demandej
 };
 ////////////////////////////////////////////////////////////
     } // end namespace

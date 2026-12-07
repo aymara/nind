@@ -86,3 +86,29 @@ TEST_CASE("NindTokenizerTest.SpansPointIntoTheText") {
     CHECK_EQ(11u, spans[2].second);
 }
 ////////////////////////////////////////////////////////////
+TEST_CASE("NindTokenizerTest.StopWordsAreDropped") {
+    NindTokenizer::Options options;
+    options.stopWords = vector<string>{"the", "of", "", "Is"};
+    // compared as tokens are output: case-sensitive without lowercasing
+    CHECK(tokens("the end of The world Is is", options) == vector<string>{"end", "The", "world", "is"});
+    // after splitting: "theOf" -> "the" "Of"
+    CHECK(tokens("theOf_the x", options) == list("Of", "x"));
+    // with lowercasing, the stop words are lowercased too
+    options.lowercase = true;
+    CHECK(tokens("The END of THE world Is is", options) == list("end", "world"));
+    // non-ASCII stop words, never lowercased
+    options = NindTokenizer::Options();
+    options.stopWords = vector<string>{"été", "Été"};
+    options.lowercase = true;
+    CHECK(tokens("été Été ÉtÉ x", options) == list("ÉtÉ", "x"));
+    // spans skip them, and the other spans are unchanged
+    options = NindTokenizer::Options();
+    options.stopWords = vector<string>{"a"};
+    const string text = "a b a c";
+    vector<pair<size_t, size_t> > spans;
+    NindTokenizer(options).tokenize(text.data(), text.size(), spans);
+    REQUIRE_EQ(2u, spans.size());
+    CHECK_EQ(2u, spans[0].first);
+    CHECK_EQ(6u, spans[1].first);
+}
+////////////////////////////////////////////////////////////

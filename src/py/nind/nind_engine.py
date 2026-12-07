@@ -81,7 +81,46 @@ TOKENIZER_DEFAULTS = {
     "lowercase": False,         # ASCII letters only
     "min_length": 1,            # shorter tokens are dropped (in bytes)
     "max_length": 254,          # longer tokens are dropped (in bytes; a lexicon word is at most 254)
+    "stopwords": (),            # tokens dropped: words, or the name of a list of STOPWORD_LISTS
+    "lima": None,               # None: the native tokenizer; LIMA's analysis otherwise (see LIMA_DEFAULTS)
 }
+
+#: Named stop word lists, for the ``stopwords`` tokenizer option. ``"english"``: Lucene's
+#: English stop set (``EnglishAnalyzer.ENGLISH_STOP_WORDS_SET``, Pyserini's default analysis).
+STOPWORD_LISTS = {
+    "english": tuple(
+        "a an and are as at be but by for if in into is it no not of on or such that the their then "
+        "there these they this to was will with".split()),
+}
+
+#: Default options of the ``lima`` tokenizer option: texts analyzed by LIMA (the ``aymara``
+#: package, ``pip install nind[lima]``; a language's model installed with
+#: ``python -m aymara.lima_models -i <language>``). ``language``: LIMA's (ISO 639-3, e.g.
+#: ``"eng"``, ``"fra"``); ``model``: the deeplima model (``udlang``; None: the language's
+#: default installed model, recorded with the index when it is built); ``pipeline``: LIMA's;
+#: ``term``: what a token is indexed as, its ``"lemma"`` or its ``"form"``; ``exclude_pos``:
+#: tokens of these Universal POS tags are dropped (see :data:`LIMA_FUNCTION_POS`).
+LIMA_DEFAULTS = {
+    "language": "eng",
+    "model": None,
+    "pipeline": "deepud",
+    "term": "lemma",
+    "exclude_pos": ("PUNCT", "SYM"),
+}
+
+#: Universal POS tags of function words and punctuation: ``{"exclude_pos": LIMA_FUNCTION_POS}``
+#: leaves them out, LIMA's own way of dropping stop words.
+LIMA_FUNCTION_POS = ("ADP", "AUX", "CCONJ", "DET", "PART", "PRON", "PUNCT", "SCONJ", "SYM")
+
+#: LIMA analyzes the texts of a tokenizer batch this many at a time (``Lima.pipe``: about 3 times
+#: faster than one by one for short texts; a text without final punctuation may then share its
+#: last sentence with the next one). 1: each text alone.
+LIMA_BATCH_SIZE = 32
+
+#: The memory of a process analyzing with LIMA (its models; ``ud-eng``: 3.5 GB), counted to choose
+#: how many processes tokenize by default (see :meth:`NindIndexer.default_workers`) and by
+#: ``index_jsonl(memory_gb=...)``.
+LIMA_PROCESS_BYTES = 4 << 30
 
 #: Tokenizer of indexes written before tokenizer options were stored with the
 #: index: the original pure-Python tokenizer, kept to query and update them as built.
@@ -93,10 +132,21 @@ LEGACY_TOKENIZER = "legacy"
 PRUNING_DOCS_PER_RESULT = 4000
 
 
+_SPLIT_OPTIONS = ("split_camel_case", "split_underscore", "split_digits")
+
+
+def _ascii_lower(word):
+    return word.translate(_ASCII_LOWER)
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
 def _tokenizer_options(options):
-    """Complete and check tokenizer options (``None``: the defaults)."""
+    """Complete and check tokenizer options (``None``: the defaults): a dict whose stop words are a
+    sorted list (lowercased as the tokens are), its ``lima`` options complete."""
     if options is None:
-        return dict(TOKENIZER_DEFAULTS)
+        options = {}
     if options == LEGACY_TOKENIZER:
         return LEGACY_TOKENIZER
     unknown = set(options) - set(TOKENIZER_DEFAULTS)
@@ -104,23 +154,151 @@ def _tokenizer_options(options):
         raise ValueError("unknown tokenizer options: %s" % ", ".join(sorted(unknown)))
     result = dict(TOKENIZER_DEFAULTS)
     result.update(options)
-    for name in ("split_camel_case", "split_underscore", "split_digits", "lowercase"):
+    result["lima"] = _lima_options(result["lima"])
+    if result["lima"] is not None:
+        # LIMA's tokens aren't split
+        explicit = [name for name in _SPLIT_OPTIONS if options.get(name)]
+        if explicit:
+            raise ValueError("tokenizer options: %s don't apply to LIMA's analysis" % ", ".join(explicit))
+        for name in _SPLIT_OPTIONS:
+            result[name] = False
+    for name in _SPLIT_OPTIONS + ("lowercase",):
         result[name] = bool(result[name])
     result["min_length"], result["max_length"] = int(result["min_length"]), int(result["max_length"])
     if not 1 <= result["min_length"] <= result["max_length"] <= 254:
         raise ValueError("tokenizer options: need 1 <= min_length <= max_length <= 254")
+    result["stopwords"] = _stopword_list(result["stopwords"], result["lowercase"], result["lima"] is not None)
     return result
 
 
+def _stopword_list(stopwords, lowercase, lima):
+    # the stop words as compared to tokens: sorted, unique, lowercased as the tokens are (Unicode
+    # lowercasing with LIMA, ASCII letters only natively)
+    if isinstance(stopwords, str):
+        if stopwords not in STOPWORD_LISTS:
+            raise ValueError("tokenizer options: unknown stop word list %r (known: %s)"
+                             % (stopwords, ", ".join(sorted(STOPWORD_LISTS))))
+        stopwords = STOPWORD_LISTS[stopwords]
+    words = set()
+    for word in stopwords or ():
+        if not isinstance(word, str):
+            raise ValueError("tokenizer options: stop words must be strings, not %r" % (word,))
+        if lowercase:
+            word = word.lower() if lima else _ascii_lower(word)
+        if word:
+            words.add(word)
+    return sorted(words)
+
+
+def _lima_options(options):
+    # complete and check the lima tokenizer option (None: not LIMA; True: its defaults)
+    if options is None or options is False:
+        return None
+    if options is True:
+        options = {}
+    if not isinstance(options, dict):
+        raise ValueError("tokenizer options: lima must be a dict of options, True or None")
+    unknown = set(options) - set(LIMA_DEFAULTS)
+    if unknown:
+        raise ValueError("unknown lima options: %s" % ", ".join(sorted(unknown)))
+    result = dict(LIMA_DEFAULTS)
+    result.update(options)
+    language = str(result["language"])
+    if language.startswith("ud-"):
+        language = language[3:]
+    result["language"] = {"fre": "fra"}.get(language, language)
+    result["pipeline"] = str(result["pipeline"])
+    if result["term"] not in ("lemma", "form"):
+        raise ValueError("lima options: term must be \"lemma\" or \"form\"")
+    if isinstance(result["exclude_pos"], str):
+        raise ValueError("lima options: exclude_pos must be a list of Universal POS tags")
+    result["exclude_pos"] = sorted(set(str(tag) for tag in result["exclude_pos"] or ()))
+    if result["model"] is None:
+        # the language's default model, recorded: the index is queried with the model it was built with
+        result["model"] = _lima_default_model(result["language"])
+    result["model"] = str(result["model"])
+    return result
+
+
+def _import_lima():
+    try:
+        import aymara.lima
+    except ImportError as e:
+        raise ImportError("the lima tokenizer option needs LIMA: pip install nind[lima] (%s)" % e) from e
+    return aymara.lima
+
+
+def _lima_default_model(language):
+    _import_lima()
+    from aymara.lima_models import default_udlang
+    model = default_udlang(language)
+    if not model:
+        raise ValueError("no LIMA model installed for %r: python -m aymara.lima_models -i %s"
+                         % (language, language))
+    return model
+
+
 _native_tokenizers = {}     # per process: options -> native.Tokenizer
+_lima_analyzers = {}        # per process: lima options -> aymara.lima.Lima
+_lima_loaded = False        # LIMA was loaded in this process: its threads remain, never fork it
+
+
+def _options_key(options):
+    return json.dumps(options, sort_keys=True)
 
 
 def _native_tokenizer(options):
-    key = tuple(sorted(options.items()))
+    key = _options_key(options)
     tokenizer = _native_tokenizers.get(key)
     if tokenizer is None:
-        tokenizer = _native_tokenizers[key] = native.Tokenizer(native.TokenizerOptions(**options))
+        native_options = {name: value for name, value in options.items() if name != "lima"}
+        tokenizer = _native_tokenizers[key] = native.Tokenizer(native.TokenizerOptions(**native_options))
     return tokenizer
+
+
+def _lima_analyzer(lima):
+    key = _options_key(lima)
+    analyzer = _lima_analyzers.get(key)
+    if analyzer is None:
+        global _lima_loaded
+        _lima_loaded = True
+        analyzer = _lima_analyzers[key] = _import_lima().Lima(
+            "ud-" + lima["language"], lima["pipeline"], meta={"udlang": lima["model"]})
+    return analyzer
+
+
+def release_lima():
+    """Free this process's LIMA analyzers (several GB each); the next analysis loads them again.
+    (Some of LIMA's threads remain: worker processes are still started by a fork server.)"""
+    _lima_analyzers.clear()
+
+
+def _lima_tokenize(options, texts):
+    """The token lists of ``texts``, analyzed by LIMA with tokenizer ``options``."""
+    lima = options["lima"]
+    analyzer = _lima_analyzer(lima)
+    lemma = lima["term"] == "lemma"
+    exclude = frozenset(lima["exclude_pos"])
+    stopwords = frozenset(options["stopwords"])
+    lowercase = options["lowercase"]
+    min_length, max_length = options["min_length"], options["max_length"]
+    texts = [_encodable(text) for text in texts]
+    # LIMA fails on a text of spaces alone (and exits on an empty one)
+    analyzed = [i for i, text in enumerate(texts) if text.strip()]
+    results = [[] for _ in texts]
+    docs = analyzer.pipe([texts[i] for i in analyzed], batch_size=LIMA_BATCH_SIZE)
+    for i, doc in zip(analyzed, docs):
+        tokens = results[i]
+        for token in doc:
+            if token.pos in exclude:
+                continue
+            word = (token.lemma if lemma else token.text) or token.text
+            if lowercase:
+                word = word.lower()
+            if word in stopwords or not min_length <= len(word.encode("utf-8")) <= max_length:
+                continue
+            tokens.append(word)
+    return results
 
 
 def _legacy_tokenize(text):
@@ -147,11 +325,15 @@ def _tokenize_text(options, text):
     """Tokens of ``text`` with tokenizer ``options`` (a dict, or LEGACY_TOKENIZER)."""
     if options == LEGACY_TOKENIZER:
         return _legacy_tokenize(text)
+    if options["lima"] is not None:
+        return _lima_tokenize(options, [text])[0]
     return _native_tokenizer(options).tokenize(_encodable(text))
 
 
 def _tokenize_batch(options, texts):
     # a chunk: (words' UTF-8 bytes, their ends, term ids, document ends), see _write_chunks
+    if options["lima"] is not None:
+        return _chunk_from_token_lists(_lima_tokenize(options, texts))
     tokenizer = _native_tokenizer(options)
     try:
         return tokenizer.tokenize_batch_packed(texts)
@@ -194,6 +376,21 @@ def _chunk_words(chunk):
 
 
 _glibc = None
+
+
+def _available_memory():
+    """The memory available to new processes, in bytes (Linux's MemAvailable, else the physical memory)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return 16 << 30
 
 
 def _get_glibc():
@@ -254,6 +451,10 @@ def _doc_id_array(data):
 # ---------------------------------------------------------------------------
 
 def _write_meta(base, tokenizer_options, local_index):
+    if isinstance(tokenizer_options, dict):
+        # options at their default left out: an index without them stays readable by older versions
+        tokenizer_options = {name: value for name, value in tokenizer_options.items()
+                             if not (name in ("stopwords", "lima") and not value)}
     with open(base + META_EXTENSION, "w", encoding="utf-8") as f:
         json.dump({"format": 1, "tokenizer": tokenizer_options, "local_index": bool(local_index)}, f)
 
@@ -976,13 +1177,13 @@ class IndexUpdate:
         indexer = self._tokenizing_indexer
         end = indexer._jsonl_end(path, None)
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = indexer._default_workers()
         doc_ids = []
         if workers <= 1 or end < indexer.JSONL_PARALLEL_MIN_BYTES:
             self._add_batch(indexer._tokenize_jsonl_range(path, 0, end, id_field, text_field), doc_ids)
             return doc_ids
         ranges = indexer._jsonl_ranges(path, end, workers * 4)
-        with ProcessPoolExecutor(max_workers=min(workers, len(ranges)), initializer=_pool_worker_init) as pool:
+        with indexer._process_pool(max_workers=min(workers, len(ranges)), initializer=_pool_worker_init) as pool:
             for part in pool.map(indexer._tokenize_jsonl_range, [path] * len(ranges),
                                  [start for start, _ in ranges], [stop for _, stop in ranges],
                                  [id_field] * len(ranges), [text_field] * len(ranges)):
@@ -1080,11 +1281,17 @@ class NindIndexer:
     changes an existing index - or creates one - incrementally.
 
     Texts are tokenized by the native tokenizer (``nind._native.Tokenizer``),
-    with the options given at construction, stored with the index so that
-    :class:`NindEngine` tokenizes queries the same way. To tokenize
-    differently, a subclass may override :meth:`_default_tokenize` (a
-    function of a text returning its list of tokens): it is then used
-    instead, in pure Python (slower).
+    or analyzed by LIMA (the ``lima`` tokenizer option), with the options given
+    at construction, stored with the index so that :class:`NindEngine`
+    tokenizes queries the same way. To tokenize differently, a subclass may
+    override :meth:`_default_tokenize` (a function of a text returning its
+    list of tokens): it is then used instead, in pure Python (slower).
+
+    With LIMA, worker processes are started by a fork server
+    (``multiprocessing``'s ``forkserver``): a script indexing with it must
+    guard its main code with ``if __name__ == "__main__":``. Each of them
+    loads LIMA's models (several GB): by default, no more of them than fit
+    in the available memory (:data:`LIMA_PROCESS_BYTES` each).
     """
 
     def __init__(self, index_dir, prefix="corpus", tokenizer=None, local_index=None):
@@ -1100,7 +1307,15 @@ class NindIndexer:
             :data:`TOKENIZER_DEFAULTS`: ``split_camel_case``,
             ``split_underscore``, ``split_digits`` (each kind of split of
             identifiers is optional), ``lowercase``, ``min_length`` and
-            ``max_length`` (in bytes; longer or shorter tokens are dropped).
+            ``max_length`` (in bytes; longer or shorter tokens are dropped),
+            ``stopwords`` (tokens dropped: a list of words, compared to the
+            tokens once lowercased if ``lowercase``, or the name of a list of
+            :data:`STOPWORD_LISTS`, e.g. ``"english"``), and ``lima``: ``None``
+            (the native tokenizer), or ``True`` or a dict overriding some of
+            :data:`LIMA_DEFAULTS` to have texts analyzed by LIMA (its lemmas
+            or forms, some parts of speech left out; the split options then
+            don't apply, ``lowercase`` lowercases all letters, and lengths,
+            stop words and lowercasing apply to LIMA's tokens).
             Default: the defaults for a new index, and the index's own options
             for an :meth:`update` (which refuses explicitly different ones).
         :param local_index: whether to write the local index (per document:
@@ -1166,7 +1381,7 @@ class NindIndexer:
             if len(doc_names) != len(file_paths):
                 raise ValueError("doc_names and file_paths must have the same length")
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = self._default_workers()
         if memory_gb is not None:
             shards, workers, postings_budget = self._plan_files_memory(file_paths, workers, shards, memory_gb)
         else:
@@ -1254,7 +1469,7 @@ class NindIndexer:
             raise ValueError("limit must be positive or None")
         end = self._jsonl_end(path, limit)
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = self._default_workers()
         if memory_gb is not None:
             shards, workers, postings_budget = self._plan_jsonl_memory(path, end, id_field, text_field, workers,
                                                                        shards, memory_gb)
@@ -1270,7 +1485,7 @@ class NindIndexer:
             # pieces of at most JSONL_SHARD_PIECE_BYTES: what a worker holds (1/32 of 138M passages
             # was 5 GiB each)
             ranges = self._jsonl_ranges(path, end, max(workers * 4, -(-end // self.JSONL_SHARD_PIECE_BYTES)))
-            with ProcessPoolExecutor(max_workers=min(workers, len(ranges)), initializer=_pool_worker_init) as pool:
+            with self._process_pool(max_workers=min(workers, len(ranges)), initializer=_pool_worker_init) as pool:
                 if not self._with_local_index:
                     # compact documents: each tokenizer batch added as it comes, not all of them
                     # held first (4 bytes a token: 19 GiB of MS MARCO v2.1's first 4M documents)
@@ -1380,11 +1595,14 @@ class NindIndexer:
         # sample: a function giving the corpus's _Sample; direct_workers: the processes tokenizing
         # beside a direct build
         budget = memory_gb * 2 ** 30 * self.MEMORY_GB_MARGIN
-        process = self.BUILD_BYTES_PER_PROCESS
+        # a process tokenizing with LIMA holds its models
+        process = self.BUILD_BYTES_PER_PROCESS + (LIMA_PROCESS_BYTES if self._uses_lima() else 0)
         if budget < 3 * process:
             raise ValueError("memory_gb: at least %.1f to build an index"
                              % (3 * process / 2 ** 30 / self.MEMORY_GB_MARGIN))
         sample = sample()
+        # the sample was tokenized here: no LIMA models kept beside the build
+        release_lima()
 
         def postings_bytes(parts):
             return self.BUILD_BYTES_PER_POSTING * sample.postings / parts
@@ -1507,7 +1725,7 @@ class NindIndexer:
                     shard_bases = [native.SegmentedIndex.segment_base(base, segment) for segment in segments]
                     for shard_base in shard_bases:
                         os.mkdir(os.path.dirname(shard_base))
-                with ProcessPoolExecutor(max_workers=max(1, min(workers, len(ranges))),
+                with self._process_pool(max_workers=max(1, min(workers, len(ranges))),
                                          initializer=_pool_worker_init) as pool:
                     # the documents before each shard: its documents' global ids
                     counts = list(pool.map(self._count_jsonl_range, [path] * len(ranges),
@@ -1776,7 +1994,7 @@ class NindIndexer:
 
     def _index_sharded(self, file_paths, workers, shards, base, doc_names, merge, postings_budget=0):
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = self._default_workers()
         # contiguous parts, so that each shard's documents keep their global ids
         bounds = [len(file_paths) * i // shards for i in range(shards + 1)]
         # inside the new generation, so they go away with it if anything fails
@@ -1789,7 +2007,7 @@ class NindIndexer:
                 shard_bases = [native.SegmentedIndex.segment_base(base, segment) for segment in segments]
                 for shard_base in shard_bases:
                     os.mkdir(os.path.dirname(shard_base))
-            with ProcessPoolExecutor(max_workers=max(1, min(workers, shards)), initializer=_pool_worker_init) as pool:
+            with self._process_pool(max_workers=max(1, min(workers, shards)), initializer=_pool_worker_init) as pool:
                 futures = [pool.submit(self._build_shard, shard_bases[i], file_paths[bounds[i]:bounds[i + 1]], bounds[i],
                                        None if doc_names is None else doc_names[bounds[i]:bounds[i + 1]],
                                        postings_budget)
@@ -1839,7 +2057,7 @@ class NindIndexer:
     def _tokenize_chunks(self, file_paths, workers):
         # the files as chunks (see _write_chunks), tokenized in worker processes
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = self._default_workers()
         workers = min(workers, len(file_paths))
         if workers <= 1 or len(file_paths) < self.PARALLEL_MIN_FILES:
             size = self.CHUNK_MAX_FILES
@@ -1848,7 +2066,7 @@ class NindIndexer:
         pieces = [file_paths[i:i + size] for i in range(0, len(file_paths), size)]
         if workers <= 1 or len(file_paths) < self.PARALLEL_MIN_FILES:
             return [self._tokenize_paths(piece) for piece in pieces]
-        with ProcessPoolExecutor(max_workers=workers, initializer=_pool_worker_init) as pool:
+        with self._process_pool(max_workers=workers, initializer=_pool_worker_init) as pool:
             return list(pool.map(self._tokenize_paths, pieces))
 
     def _tokenize_paths(self, file_paths):
@@ -1866,16 +2084,35 @@ class NindIndexer:
             return _tokenize_batch(self.tokenizer_options, texts)
         return _chunk_from_token_lists([self._default_tokenize(text) for text in texts])
 
+    def _uses_lima(self):
+        return isinstance(self.tokenizer_options, dict) and self.tokenizer_options["lima"] is not None
+
+    def _default_workers(self):
+        # processes tokenizing by default: one per CPU; with LIMA, no more than fit in the memory
+        # available (LIMA_PROCESS_BYTES each, beside this process)
+        workers = os.cpu_count() or 1
+        if self._uses_lima():
+            workers = max(1, min(workers, _available_memory() // LIMA_PROCESS_BYTES - 1))
+        return workers
+
+    def _process_pool(self, **kwargs):
+        # the worker processes: with LIMA, or once it was loaded here, started by a fork server, never
+        # forked from this process (whose LIMA analyzer runs threads a fork doesn't copy)
+        if (self._uses_lima() or _lima_loaded) and sys.platform != "win32":
+            import multiprocessing
+            kwargs["mp_context"] = multiprocessing.get_context("forkserver")
+        return ProcessPoolExecutor(**kwargs)
+
     def _tokenize_files(self, file_paths, workers):
         # the files' token lists (for updates)
         if workers is None:
-            workers = os.cpu_count() or 1
+            workers = self._default_workers()
         workers = min(workers, len(file_paths))
         if workers <= 1 or len(file_paths) < self.PARALLEL_MIN_FILES:
             return [self._tokenize_file(path) for path in file_paths]
         # Chunks amortize the inter-process round trips; results keep file_paths order.
         chunksize = max(1, len(file_paths) // (workers * 4))
-        with ProcessPoolExecutor(max_workers=workers, initializer=_pool_worker_init) as pool:
+        with self._process_pool(max_workers=workers, initializer=_pool_worker_init) as pool:
             return list(pool.map(self._tokenize_file, file_paths, chunksize=chunksize))
 
     def _tokenize_file(self, path):

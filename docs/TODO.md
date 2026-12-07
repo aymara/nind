@@ -421,8 +421,8 @@ of 3.0.0 (format v2).
   - Avoid the Milvus query that fetches `output_fields` and applies filters (one
     round trip, 5–7 ms: a search with fields is on par with Milvus's own): store
     chosen fields with nind, or filter values as nind document masks.
-  - Analyzers beyond standard/whitespace/lowercase (stop words, stemming, languages)
-    as nind tokenizer options.
+  - Analyzers beyond standard/whitespace/lowercase/stop words (stemming, languages,
+    Milvus's built-in stop lists such as `_english_`) as nind tokenizer options.
   - Writes logged so that a failure between Milvus and nind repairs itself
     (today: `rebuild_bm25`).
   - Insertion at 8.8M is 28% slower than Milvus's (segment merges during the load:

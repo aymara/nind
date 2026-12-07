@@ -93,8 +93,19 @@ inline size_t charClass(const char *text,
 //brief Creates a tokenizer
 //param options its options */
 NindTokenizer::NindTokenizer(const Options &options):
-    m_options(options)
+    m_options(options),
+    m_stopWords()
 {
+    string word;
+    for (size_t i = 0; i < m_options.stopWords.size(); i++) {
+        word = m_options.stopWords[i];
+        if (m_options.lowercase) {
+            for (size_t j = 0; j < word.size(); j++) {
+                if (word[j] >= 'A' && word[j] <= 'Z') word[j] = word[j] - 'A' + 'a';
+            }
+        }
+        if (!word.empty()) m_stopWords.insert(word);
+    }
 }
 ////////////////////////////////////////////////////////////
 //brief Tokenize text into byte spans
@@ -105,6 +116,7 @@ void NindTokenizer::tokenize(const char *text,
     spans.clear();
     size_t i = 0;
     ByteClass cls;
+    string token;       //pour comparer aux mots vides
     while (i < length) {
         //saute les sejparateurs (et les soulignejs s'ils coupent)
         size_t charLength = charClass(text, i, length, cls);
@@ -125,7 +137,8 @@ void NindTokenizer::tokenize(const char *text,
         for (size_t j = begin + 1; j <= end; j++) {
             if (j < end && !isBoundary(text, j, end)) continue;
             const size_t pieceLength = j - pieceBegin;
-            if (pieceLength >= m_options.minLength && pieceLength <= m_options.maxLength)
+            if (pieceLength >= m_options.minLength && pieceLength <= m_options.maxLength
+                && (m_stopWords.empty() || !isStopWord(text, pieceBegin, j, token)))
                 spans.push_back(pair<size_t, size_t>(pieceBegin, j));
             pieceBegin = j;
         }
@@ -152,6 +165,16 @@ void NindTokenizer::getToken(const char *text,
     for (size_t i = 0; i < token.size(); i++) {
         if (token[i] >= 'A' && token[i] <= 'Z') token[i] = token[i] - 'A' + 'a';
     }
+}
+////////////////////////////////////////////////////////////
+//vrai si le morceau [begin, end) est un mot vide
+bool NindTokenizer::isStopWord(const char *text,
+                               const size_t begin,
+                               const size_t end,
+                               string &token) const
+{
+    getToken(text, pair<size_t, size_t>(begin, end), token);
+    return m_stopWords.find(token) != m_stopWords.end();
 }
 ////////////////////////////////////////////////////////////
 //vrai s'il faut couper entre les octets j-1 et j du mot [begin, end)

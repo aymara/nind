@@ -906,7 +906,8 @@ def test_index_jsonl_rejects_bad_records_and_keeps_previous_index(tmp_path):
 
 import json
 
-from nind.nind_engine import TOKENIZER_DEFAULTS
+from nind.nind_engine import (TOKENIZER_DEFAULTS, STOPWORD_LISTS, LIMA_DEFAULTS, LIMA_FUNCTION_POS,
+                               _tokenizer_options, _tokenize_text)
 
 
 def build_with(tmp_path, name, texts, indexer_kwargs=None, **kwargs):
@@ -950,7 +951,9 @@ def test_tokenizer_options_are_stored_and_used_for_queries_and_updates(tmp_path)
     indexer, engine = build_with(tmp_path, "lower", ["getHTTPServer", "my_var"],
                                  {"tokenizer": {"lowercase": True, "split_underscore": False}})
     meta = json.loads((generations(tmp_path / "lower")[0] / "corpus.nindmeta").read_text())
-    assert meta["tokenizer"] == dict(TOKENIZER_DEFAULTS, lowercase=True, split_underscore=False)
+    # options at their default added since (stop words, LIMA) are left out: older versions read it
+    defaults = {name: value for name, value in TOKENIZER_DEFAULTS.items() if name not in ("stopwords", "lima")}
+    assert meta["tokenizer"] == dict(defaults, lowercase=True, split_underscore=False)
     assert meta["local_index"] is True
     assert engine.tokenize("GetHTTP my_var") == ["get", "http", "my_var"]
     assert engine.get_df("http") == 1 and engine.get_df("my_var") == 1
@@ -967,6 +970,178 @@ def test_tokenizer_options_are_stored_and_used_for_queries_and_updates(tmp_path)
         NindIndexer(str(tmp_path), tokenizer={"no_such_option": True})
     with pytest.raises(ValueError):
         NindIndexer(str(tmp_path), tokenizer={"max_length": 255})
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"shards": 2, "workers": 2}])
+def test_stopwords_are_dropped_from_documents_and_queries(tmp_path, kwargs):
+    texts = ["The cat and the dog", "a cat_of_mine", "THE END"]
+    _, engine = build_with(tmp_path, "stop", texts, {"tokenizer": {"stopwords": "english", "lowercase": True}},
+                           **kwargs)
+    meta = json.loads((generations(tmp_path / "stop")[0] / "corpus.nindmeta").read_text())
+    assert meta["tokenizer"]["stopwords"] == sorted(STOPWORD_LISTS["english"])
+    assert engine.get_df("the") == 0 and engine.get_df("and") == 0 and engine.get_df("of") == 0
+    assert engine.get_df("cat") == 2 and engine.get_df("end") == 1
+    # document lengths count the tokens kept
+    assert [engine.get_doc_len(d) for d in range(3)] == [2, 2, 1]
+    assert engine.tokenize("The Cat of THE year") == ["cat", "year"]
+    assert [doc_id for doc_id, _ in engine.search("the end")] == [2]
+    # an update drops them too, and refuses other stop words
+    with NindIndexer(str(tmp_path / "stop"), prefix="corpus").update() as update:
+        update.add_text("the bird is THERE")
+    assert engine.get_df("bird") == 1 and engine.get_df("there") == 0 and engine.get_doc_len(3) == 1
+    with pytest.raises(ValueError):
+        with NindIndexer(str(tmp_path / "stop"), prefix="corpus", tokenizer={"stopwords": ["x"],
+                                                                            "lowercase": True}).update():
+            pass
+    # the same options, given differently, are the same
+    with NindIndexer(str(tmp_path / "stop"), prefix="corpus", tokenizer={
+            "lowercase": True, "stopwords": [w.upper() for w in STOPWORD_LISTS["english"]]}).update() as update:
+        update.add_text("an eel")
+    assert engine.get_df("eel") == 1 and engine.get_df("an") == 0
+
+
+def test_stopwords_are_compared_to_tokens_as_output():
+    # without lowercasing, case-sensitive; with it, the stop words are lowercased too
+    assert _tokenizer_options({"stopwords": ["The"]})["stopwords"] == ["The"]
+    assert _tokenizer_options({"stopwords": ["The", "the", ""], "lowercase": True})["stopwords"] == ["the"]
+    with pytest.raises(ValueError):
+        _tokenizer_options({"stopwords": "no-such-list"})
+    with pytest.raises(ValueError):
+        _tokenizer_options({"stopwords": [1]})
+    engine_options = _tokenizer_options({"stopwords": ["The", "of"]})
+    assert _tokenize_text(engine_options, "The end of the World") == ["end", "the", "World"]
+
+
+class FakeLima:
+    """aymara.lima's Lima, analyzing like a caricature: words split on spaces, a final "s"
+    removed for the lemma, a few parts of speech."""
+
+    created = []
+
+    def __init__(self, langs, pipes, meta=None):
+        FakeLima.created.append((langs, pipes, meta))
+
+    class Token:
+        def __init__(self, text):
+            self.text = text
+            self.lemma = text[:-1] if text.endswith("s") and len(text) > 1 else text
+            self.pos = {"the": "DET", "a": "DET", ".": "PUNCT", "of": "ADP"}.get(text.lower(), "NOUN")
+
+    def pipe(self, texts, batch_size=1):
+        for text in texts:
+            assert text.strip(), "LIMA fails on texts of spaces alone"
+            yield [FakeLima.Token(word) for word in text.split()]
+
+
+@pytest.fixture
+def fake_lima(monkeypatch):
+    import types
+    import nind.nind_engine as engine_module
+    FakeLima.created = []
+    monkeypatch.setattr(engine_module, "_import_lima", lambda: types.SimpleNamespace(Lima=FakeLima))
+    monkeypatch.setattr(engine_module, "_lima_default_model", lambda language: "fake-" + language)
+    monkeypatch.setattr(engine_module, "_lima_analyzers", {})
+    return FakeLima
+
+
+def test_lima_analyses_documents_queries_and_updates(tmp_path, fake_lima):
+    texts = ["The cats of Paris .", "   ", "a cat", "États"]
+    _, engine = build_with(tmp_path, "lima", texts, {"tokenizer": {
+        "lima": {"language": "ud-fre", "exclude_pos": LIMA_FUNCTION_POS}, "lowercase": True,
+        "stopwords": ["PARI"]}})
+    meta = json.loads((generations(tmp_path / "lima")[0] / "corpus.nindmeta").read_text())
+    tokenizer = meta["tokenizer"]
+    assert tokenizer["lima"] == {"language": "fra", "model": "fake-fra", "pipeline": "deepud", "term": "lemma",
+                                 "exclude_pos": sorted(LIMA_FUNCTION_POS)}
+    assert tokenizer["stopwords"] == ["pari"] and not tokenizer["split_camel_case"]
+    assert fake_lima.created[0] == ("ud-fra", "deepud", {"udlang": "fake-fra"})
+    # lemmas, lowercased (all letters), function words and stop words left out
+    assert engine.get_df("cat") == 2 and engine.get_df("cats") == 0 and engine.get_df("the") == 0
+    assert engine.get_df("pari") == 0 and engine.get_df("état") == 1
+    assert [engine.get_doc_len(d) for d in range(4)] == [1, 0, 1, 1]
+    assert engine.tokenize("The Cats") == ["cat"] and engine.tokenize("  ") == []
+    assert [doc_id for doc_id, _ in engine.search("cats")] == [0, 2]
+    with NindIndexer(str(tmp_path / "lima"), prefix="corpus").update() as update:
+        update.add_text("dogs of war")
+        update.add_texts(["more cats", ""])
+    assert engine.get_df("dog") == 1 and engine.get_df("cat") == 3 and engine.get_doc_len(6) == 0
+    # other LIMA options are refused
+    with pytest.raises(ValueError):
+        with NindIndexer(str(tmp_path / "lima"), prefix="corpus", tokenizer={"lima": {"language": "fra"}}).update():
+            pass
+
+
+def test_lima_options_are_checked(fake_lima):
+    options = _tokenizer_options({"lima": True})
+    assert options["lima"] == dict(LIMA_DEFAULTS, model="fake-eng", exclude_pos=sorted(LIMA_DEFAULTS["exclude_pos"]))
+    assert _tokenizer_options({"lima": {"model": "m", "term": "form"}})["lima"]["model"] == "m"
+    assert _tokenize_text(_tokenizer_options({"lima": {"term": "form", "exclude_pos": []}}), "cats .") == \
+        ["cats", "."]
+    for bad in ({"lima": {"term": "stem"}}, {"lima": {"no_such": 1}}, {"lima": "eng"},
+                {"lima": {"exclude_pos": "PUNCT"}}, {"lima": True, "split_digits": True}):
+        with pytest.raises(ValueError):
+            _tokenizer_options(bad)
+    # the split options don't apply, and are recorded so
+    assert _tokenizer_options({"lima": True, "split_digits": False})["split_digits"] is False
+
+
+def test_lima_workers_fit_in_memory(monkeypatch, fake_lima):
+    import nind.nind_engine as engine_module
+    monkeypatch.setattr(engine_module, "_available_memory", lambda: 3 * engine_module.LIMA_PROCESS_BYTES)
+    monkeypatch.setattr(os, "cpu_count", lambda: 48)
+    assert NindIndexer(".", tokenizer={"lima": True})._default_workers() == 2
+    assert NindIndexer(".")._default_workers() == 48
+    monkeypatch.setattr(engine_module, "_available_memory", lambda: 0)
+    assert NindIndexer(".", tokenizer={"lima": True})._default_workers() == 1
+
+
+_REAL_LIMA_SCRIPT = """
+import json, sys
+from nind.nind_engine import NindIndexer, NindEngine, LIMA_FUNCTION_POS
+
+
+def main():
+    tmp, path = sys.argv[1], sys.argv[2]
+    indexer = NindIndexer(tmp + "/lima", tokenizer={"lima": {"exclude_pos": LIMA_FUNCTION_POS}, "lowercase": True})
+    indexer.index_jsonl(path)
+    engine = NindEngine(tmp + "/lima")
+    # in worker processes (started by a fork server, each loading LIMA): the same index
+    parallel = NindIndexer(tmp + "/parallel", tokenizer=indexer.tokenizer_options)
+    parallel.JSONL_PARALLEL_MIN_BYTES = 0
+    parallel.index_jsonl(path, workers=2)
+    other = NindEngine(tmp + "/parallel")
+    terms = ("cat", "sit", "mat", "dog", "bark", "the")
+    print(json.dumps({"df": [engine.get_df(t) for t in terms], "parallel_df": [other.get_df(t) for t in terms],
+                      "query": engine.tokenize("sitting cats"), "top": engine.search("cat", doc_names=True)[0][0]}))
+
+
+if __name__ == "__main__":     # worker processes are started by a fork server
+    main()
+"""
+
+
+def test_real_lima(tmp_path):
+    # in a process of its own: LIMA's threads would remain in this one, every later fork warned
+    import subprocess
+    import sys
+    pytest.importorskip("aymara.lima")
+    from aymara.lima_models import default_udlang
+    if not default_udlang("eng"):
+        pytest.skip("no LIMA model for English: python -m aymara.lima_models -i eng")
+    texts = ["The cats were sitting on the mats.", "A cat sat.", "Dogs bark loudly."]
+    path = write_jsonl(tmp_path / "corpus.jsonl", [{"id": "d%d" % i, "contents": t} for i, t in enumerate(texts)])
+    (tmp_path / "lima").mkdir()
+    (tmp_path / "parallel").mkdir()
+    script = tmp_path / "real_lima.py"
+    script.write_text(_REAL_LIMA_SCRIPT)
+    run = subprocess.run([sys.executable, str(script), str(tmp_path), str(path)], capture_output=True, text=True,
+                         timeout=600)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout.strip().splitlines()[-1])
+    assert result["df"] == [2, 2, 1, 1, 1, 0]     # "sat" is "sit" too
+    assert result["parallel_df"] == result["df"]
+    assert result["query"] == ["sit", "cat"]
+    assert result["top"] in ("d0", "d1")
 
 
 def test_tokens_too_long_for_the_lexicon_are_dropped(tmp_path):

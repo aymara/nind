@@ -55,6 +55,67 @@ The options are stored with the index: `NindEngine` tokenizes queries the
 same way, and updates keep them. Tokens longer than 254 bytes (the longest
 word a nind lexicon stores) are dropped.
 
+### Stop words
+
+`stopwords` drops tokens from documents and queries: a list of words, or the
+name of a built-in list (`"english"`: Lucene's 33 English stop words, the set
+Pyserini's default analysis drops). They are compared to the tokens as they
+are indexed, after splitting and, with `lowercase`, lowercased (the stop
+words too):
+
+```python
+indexer = NindIndexer("indices", prefix="corpus",
+                      tokenizer={"lowercase": True, "stopwords": "english"})
+indexer = NindIndexer("indices", prefix="corpus",
+                      tokenizer={"lowercase": True, "stopwords": ["the", "of", "todo"]})
+```
+
+The list is stored with the index (in full, not its name). Document lengths
+count the tokens kept, like Lucene's.
+
+### Linguistic analysis with LIMA
+
+For natural-language text, documents and queries can be analyzed by
+[LIMA](https://aymara.github.io/lima/) instead (lemmas, parts of speech).
+Install it and a language's model:
+
+```
+pip install "nind[lima]"
+python -m aymara.lima_models -i eng
+```
+
+then give the `lima` option (`True` for its defaults, or a dict overriding
+some of `LIMA_DEFAULTS`):
+
+```python
+from nind.nind_engine import NindIndexer, LIMA_FUNCTION_POS
+
+indexer = NindIndexer("indices", prefix="corpus", tokenizer={
+    "lima": {"language": "eng", "term": "lemma", "exclude_pos": LIMA_FUNCTION_POS},
+    "lowercase": True})
+```
+
+- `language`: LIMA's language (ISO 639-3: `eng`, `fra`...); `model`: the
+  deeplima model (by default the language's installed default, recorded with
+  the index so that it is always queried with the model it was built with);
+  `pipeline`: LIMA's (`deepud`).
+- `term`: each token is indexed as its `"lemma"` (`cats` and `cat`, `sat` and
+  `sit`, are one term) or its `"form"`.
+- `exclude_pos`: tokens with these Universal POS tags are dropped (default:
+  `PUNCT`, `SYM`). `LIMA_FUNCTION_POS` adds determiners, pronouns,
+  adpositions, auxiliaries, conjunctions and particles: LIMA's way of
+  dropping stop words.
+- `lowercase` (all letters, not only ASCII), `stopwords`, `min_length` and
+  `max_length` apply to LIMA's tokens; the split options don't.
+
+LIMA is much slower than the native tokenizer: about 1,200 tokens a second
+per process, which takes about 3.5 GB for its models (English). Indexing runs
+as many worker processes as fit in the available memory (at most one per
+CPU; `workers=` to choose), started by a fork server: a script indexing with
+LIMA must guard its main code with `if __name__ == "__main__":`. Queries are
+analyzed in the searching process (the first one loads the models).
+`nind.nind_engine.release_lima()` frees them.
+
 `local_index=False` leaves out the local index (each document's terms and
 their positions). `NindEngine` doesn't need it - document lengths are stored
 apart - and it makes up most of an index's size and a good part of its build

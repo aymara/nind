@@ -70,9 +70,10 @@ def tokenizer_options(analyzer_params):
     """nind tokenizer options for a Milvus analyzer (``analyzer_params`` of a VARCHAR field).
 
     Supported: the default (``standard``), and the ``standard`` or ``whitespace``
-    tokenizers with at most the ``lowercase`` filter; others (stemming, stop
-    words, languages) have no nind equivalent: ``NotImplementedError`` (give
-    ``NindMilvusClient(tokenizer=...)`` instead).
+    tokenizers with at most the ``lowercase`` filter and ``stop`` filters of
+    explicit words (after ``lowercase``, if any); others (stemming, built-in
+    stop word lists like ``_english_``, languages) have no nind equivalent:
+    ``NotImplementedError`` (give ``NindMilvusClient(tokenizer=...)`` instead).
     """
     if isinstance(analyzer_params, str):
         analyzer_params = json.loads(analyzer_params)
@@ -80,11 +81,27 @@ def tokenizer_options(analyzer_params):
         return dict(STANDARD_TOKENIZER)
     tokenizer = analyzer_params.get("tokenizer")
     filters = analyzer_params.get("filter", [])
-    if set(analyzer_params) <= {"tokenizer", "filter"} and tokenizer in ("standard", "whitespace") \
-            and all(name == "lowercase" for name in filters):
-        return dict(STANDARD_TOKENIZER, lowercase="lowercase" in filters)
-    raise NotImplementedError("analyzer %r has no nind equivalent: give NindMilvusClient(tokenizer=...)"
-                              % (analyzer_params,))
+    unsupported = NotImplementedError("analyzer %r has no nind equivalent: give NindMilvusClient(tokenizer=...)"
+                                      % (analyzer_params,))
+    if not (set(analyzer_params) <= {"tokenizer", "filter"} and tokenizer in ("standard", "whitespace")):
+        raise unsupported
+    lowercase, stopwords = False, set()
+    for item in filters:
+        if item == "lowercase":
+            lowercase = True
+        elif isinstance(item, dict) and item.get("type") == "stop" and set(item) <= {"type", "stop_words"}:
+            words = item.get("stop_words", [])
+            # nind compares lowercased tokens: a stop filter before lowercase compares them as written
+            if any(word.startswith("_") and word.endswith("_") for word in words) \
+                    or (not lowercase and "lowercase" in filters):
+                raise unsupported
+            stopwords.update(word.lower() if lowercase else word for word in words)
+        else:
+            raise unsupported
+    options = dict(STANDARD_TOKENIZER, lowercase=lowercase)
+    if stopwords:
+        options["stopwords"] = sorted(stopwords)
+    return options
 
 
 def _bm25_functions(schema):

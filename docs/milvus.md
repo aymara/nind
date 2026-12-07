@@ -114,8 +114,10 @@ with client.bm25_batch():                        # one nind update for all of th
   tokenizer: runs of letters and digits (`err_4012` gives `err` and `4012`, `don't`
   gives `don` and `t`, `utf8` stays whole), lowercased (Unicode, by the client, since
   nind's tokenizer lowercases ASCII only). This was checked with Milvus's `run_analyzer`.
-  The `whitespace` tokenizer and the `lowercase` filter are supported too. Other
-  analyzers (stemming, stop words, languages) raise `NotImplementedError`; pass
+  The `whitespace` tokenizer, the `lowercase` filter and `stop` filters of
+  explicit words (after `lowercase`, if any) are supported too. Other analyzers
+  (stemming, built-in stop lists like `_english_`, languages) raise
+  `NotImplementedError`; pass
   `NindMilvusClient(tokenizer=...)` with nind tokenizer options instead (see
   {doc}`quickstart`).
 - **Repair.** Writes are not transactional (Milvus first, then nind). If a write fails
