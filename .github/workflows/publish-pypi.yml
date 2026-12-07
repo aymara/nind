@@ -43,8 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
-        # Windows is currently broken. Readd windows-latest after correction
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

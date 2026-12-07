@@ -1,0 +1,24 @@
+name: Windows wheel check (temporary)
+
+# Builds the Windows wheel as publish-pypi.yml does, one Python version, nothing published.
+on:
+  push:
+    branches: [windows-wheels]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Build wheel
+        uses: pypa/cibuildwheel@v4.2.1
+        env:
+          CIBW_BUILD: "cp313-*"
+          CIBW_BUILD_FRONTEND: "uv"
+          CIBW_ARCHS_WINDOWS: "AMD64"
+          CIBW_TEST_COMMAND: "python -c \"import nind._native as n; t = n.Tokenizer(n.TokenizerOptions(lowercase=True, stopwords=['the'])); print(t.tokenize('The fooBar'))\""

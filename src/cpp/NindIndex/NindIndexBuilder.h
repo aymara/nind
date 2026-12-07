@@ -45,6 +45,9 @@ namespace latecon {
 class DLLExportLexicon NindIndexBuilder {
 public:
     NindIndexBuilder();
+    //non copiable (MSVC's dllexport would otherwise define the copies, of non copiable members)
+    NindIndexBuilder(const NindIndexBuilder &) = delete;
+    NindIndexBuilder &operator=(const NindIndexBuilder &) = delete;
     /**\brief Whether documents keep their tokens (the default: writeLocalIndex needs them) or, compact,
     * only their distinct terms and frequencies above 1 (4 bytes a posting, 4 more for a frequency
     * above 1, where tokens take 4 each: MS MARCO v2.1 documents have 2.7 tokens a posting); the same

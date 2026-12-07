@@ -33,6 +33,32 @@
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#ifdef _MSC_VER
+#include <intrin.h>
+#include <xmmintrin.h>
+#endif
+namespace {
+//the index of the lowest bit set of bits (not 0): GCC's and Clang's built-in, MSVC's intrinsic
+inline size_t countTrailingZeros(const uint64_t bits)
+{
+#ifdef _MSC_VER
+    unsigned long index;
+    _BitScanForward64(&index, bits);
+    return (size_t)index;
+#else
+    return (size_t)__builtin_ctzll(bits);
+#endif
+}
+//a hint to load the cache line of address
+inline void prefetch(const void *address)
+{
+#ifdef _MSC_VER
+    _mm_prefetch((const char *)address, _MM_HINT_T0);
+#else
+    __builtin_prefetch(address);
+#endif
+}
+}
 using namespace latecon::nindex;
 ////////////////////////////////////////////////////////////
 namespace {
@@ -657,7 +683,7 @@ private:
                 size_t keptNb = 0;
                 for (size_t w = 0; w < words; w++) {
                     for (uint64_t bits = touched[w]; bits != 0; bits &= bits - 1) {
-                        const size_t offset = w * 64 + (size_t)__builtin_ctzll(bits);
+                        const size_t offset = w * 64 + countTrailingZeros(bits);
                         const double approximation = windowScores[offset];
                         windowScores[offset] = 0.0;
                         keptOffsets[keptNb] = (uint32_t)offset;
@@ -1063,8 +1089,8 @@ private:
     void prefetchLength(const NindDocId docId) const {
         const uint32_t position = positionOf(docId);
         if (position == NO_POSITION) return;
-        if (m_narrow) __builtin_prefetch(m_narrow + position);
-        else __builtin_prefetch(m_wide + position);
+        if (m_narrow) prefetch(m_narrow + position);
+        else prefetch(m_wide + position);
     }
     double lengthOf(const uint32_t position) const {
         return m_narrow ? (double)m_narrow[position] : (double)m_wide[position];

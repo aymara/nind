@@ -79,7 +79,10 @@ public:
 
     /**\brief A format v3 indirection's kind (<genreEntreje>): none, a definition, or a term of one
     * posting without definition (its document and frequency in the indirection's fields) */
-    static const unsigned int ENTRY_NONE = 0, ENTRY_DEFINITION = 1, ENTRY_SINGLETON = 2;
+    //(one per declaration: MSVC refuses several in one, in a dllexport class)
+    static const unsigned int ENTRY_NONE = 0;
+    static const unsigned int ENTRY_DEFINITION = 1;
+    static const unsigned int ENTRY_SINGLETON = 2;
 
 protected:
 
